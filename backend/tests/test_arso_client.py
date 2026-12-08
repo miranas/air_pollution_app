@@ -90,8 +90,8 @@ def test_fetch_retries_timeout_then_succeeds(monkeypatch):
             raise requests.Timeout("boom")
         return FakeResponse()
 
-    monkeypatch.setattr("backend.network.arso_client.requests.get", fake_get)
-    monkeypatch.setattr("backend.network.arso_client.time.sleep", sleeps.append)
+    monkeypatch.setattr("backend.network.xml_client.requests.get", fake_get)
+    monkeypatch.setattr("backend.network.xml_client.time.sleep", sleeps.append)
 
     ok, xml, err = fetch_arso_xml()
 
@@ -110,8 +110,8 @@ def test_fetch_retries_server_errors_then_gives_up(monkeypatch):
         calls["n"] += 1
         raise http_error(500)
 
-    monkeypatch.setattr("backend.network.arso_client.requests.get", fake_get)
-    monkeypatch.setattr("backend.network.arso_client.time.sleep", sleeps.append)
+    monkeypatch.setattr("backend.network.xml_client.requests.get", fake_get)
+    monkeypatch.setattr("backend.network.xml_client.time.sleep", sleeps.append)
 
     ok, xml, err = fetch_arso_xml()
 
@@ -131,8 +131,8 @@ def test_fetch_does_not_retry_4xx(monkeypatch):
         calls["n"] += 1
         raise http_error(404)
 
-    monkeypatch.setattr("backend.network.arso_client.requests.get", fake_get)
-    monkeypatch.setattr("backend.network.arso_client.time.sleep", sleeps.append)
+    monkeypatch.setattr("backend.network.xml_client.requests.get", fake_get)
+    monkeypatch.setattr("backend.network.xml_client.time.sleep", sleeps.append)
 
     ok, xml, err = fetch_arso_xml()
 
@@ -153,8 +153,8 @@ def test_fetch_retries_rate_limit_429(monkeypatch):
             raise http_error(429)
         return FakeResponse()
 
-    monkeypatch.setattr("backend.network.arso_client.requests.get", fake_get)
-    monkeypatch.setattr("backend.network.arso_client.time.sleep", sleeps.append)
+    monkeypatch.setattr("backend.network.xml_client.requests.get", fake_get)
+    monkeypatch.setattr("backend.network.xml_client.time.sleep", sleeps.append)
 
     ok, xml, err = fetch_arso_xml()
 
