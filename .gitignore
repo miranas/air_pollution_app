@@ -39,4 +39,23 @@ ai/rag_sources/Letno_porocilo_2024_za_splet.pdf
 # HF cache
 hf_cache/
 
+# Portfolio is its own repository (miranas.github.io)
+portfolio-site/
 
+# Generated CV artifacts
+docs/poslovni/cv.pdf
+docs/poslovni/cv.docx
+docs/poslovni/preview-*.png
+
+
+
+# Private working documents — repository is public
+docs/poslovni/
+docs/diploma/
+docs/načrti/Varnost-plan.md
+docs/produkcija/
+
+# Working documents — local only, repository is public
+docs/
+CONTEXT.md
+CLAUDE.md
