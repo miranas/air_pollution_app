@@ -12,7 +12,7 @@ real engine would do - instead of executing them against SQLite.
 """
 import os
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -170,8 +170,8 @@ def make_measurement(**overrides):
     defaults = dict(
         station_id="E403",
         station_name="Ljubljana Bežigrad",
-        time_from=datetime(2026, 1, 1, 10, 0),
-        time_to=datetime(2026, 1, 1, 11, 0),
+        time_from=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc),
+        time_to=datetime(2026, 1, 1, 11, 0, tzinfo=timezone.utc),
         co=None,
         o3=None,
         no2=None,
@@ -410,8 +410,8 @@ def test_insert_all_data_handles_multiple_stations_and_timepoints(use_session):
             make_station("E403"),
             make_measurement(
                 station_id="E403",
-                time_from=datetime(2026, 1, 1, 11, 0),
-                time_to=datetime(2026, 1, 1, 12, 0),
+                time_from=datetime(2026, 1, 1, 11, 0, tzinfo=timezone.utc),
+                time_to=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
                 pm10=30,
             ),
         ),
@@ -501,3 +501,63 @@ def test_insert_all_data_rolls_back_when_every_tuple_fails(
     assert session.rollbacks == 1
     assert session.commits == 0
     assert session.closed is True
+
+
+def make_naive_measurement(**overrides):
+    """Build a measurement bypassing model validation.
+
+    ParsedMeasurementModel already requires matching aware bounds, so this
+    simulates a caller handing a naive time straight to the insert layer.
+    """
+    defaults = dict(
+        station_id="E403",
+        station_name="Ljubljana Bežigrad",
+        time_from=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc),
+        time_to=datetime(2026, 1, 1, 11, 0),  # naive: must be refused
+        pm10=None,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def test_insert_measurements_rejects_naive_time_to():
+    station = SimpleNamespace(id=42, station_id="E403")
+    measurement = make_naive_measurement(pm10=12)
+    session = FakeSession(pollutants=[SimpleNamespace(id=1, name="pm10")])
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        insert_data_module.insert_measurements_for_station(
+            session, station, measurement
+        )
+
+    assert statements_for(session, "measurements") == []
+
+
+def test_insert_all_data_skips_naive_tuple_and_keeps_valid(use_session):
+    session = use_session(FakeSession())
+    data = [
+        (
+            make_station("E403"),
+            make_naive_measurement(station_id="E403", pm10=10),
+        ),
+        (
+            make_station("E401", "Ljubljana Center"),
+            make_measurement(
+                station_id="E401",
+                station_name="Ljubljana Center",
+                pm10=20,
+            ),
+        ),
+    ]
+
+    result = insert_data_module.insert_all_data(data)
+
+    assert result is True
+    assert session.savepoints == 2
+    assert session.savepoint_rollbacks == 1
+    assert session.commits == 1
+    values = [
+        compiled_params(s)["value"]
+        for s in statements_for(session, "measurements")
+    ]
+    assert values == [20]

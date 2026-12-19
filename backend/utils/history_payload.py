@@ -53,7 +53,7 @@ into time buckets and optionally downsampled.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import Select, select
@@ -89,16 +89,17 @@ def _period_start(period: str) -> datetime:
         period: One of ``day``, ``week``, ``month``, ``year``.
 
     Returns:
-        Naive ``datetime`` marking the start of the window.
+        Timezone-aware ``datetime`` in UTC marking the start of the window.
 
     Raises:
         ValueError: If ``period`` is not one of ``ALLOWED_PERIODS``.
 
     Note:
-        The returned value is naive today. Phase 3 (TimescaleDB +
-        ``timestamptz``) changes this to aware UTC.
+        ``measured_at`` is ``timestamptz``, so query bounds must be aware;
+        comparing it with a naive datetime would be interpreted in the
+        session time zone and silently shift the window.
     """
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     if period == 'day':
         return now - timedelta(days=1)
     if period == 'week':
@@ -333,7 +334,7 @@ def build_history_payload_from_db(
     db = SessionLocal()
     try:
         start_ts = _period_start(period)
-        end_ts = datetime.now()
+        end_ts = datetime.now(timezone.utc)
         rows = db.execute(
             _history_query(start_ts, end_ts, station_id_filter)
         ).all()
@@ -366,7 +367,7 @@ async def build_history_payload_from_db_async(
         sqlalchemy.exc.SQLAlchemyError: If the query fails.
     """
     start_ts = _period_start(period)
-    end_ts = datetime.now()
+    end_ts = datetime.now(timezone.utc)
     result = await db.execute(
         _history_query(start_ts, end_ts, station_id_filter)
     )

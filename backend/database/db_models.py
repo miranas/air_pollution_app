@@ -55,7 +55,7 @@ class DbModelMeasurement(Base):
     # float is a python object type in the model, Float is the SQLAlchemy database column type
     value: Mapped[float] = mapped_column(Float, nullable = True)
     # datetime is python object in my model, DateTime is the SQLAlchemy database column type
-    measured_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    measured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     station: Mapped[DbModelStation] = relationship("DbModelStation", back_populates = "station_measurements")
     pollutant: Mapped[DbModelPollutant] = relationship("DbModelPollutant", back_populates="pollutant_measurements")

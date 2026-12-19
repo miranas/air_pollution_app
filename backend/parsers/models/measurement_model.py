@@ -3,8 +3,13 @@ from typing import Optional
 from datetime import datetime
 from xml.etree import ElementTree
 from backend.parsers.xml_utils import decode_unicode_escapes
+from zoneinfo import ZoneInfo
 
+# ARSO publishes air-quality timestamps as Slovenian local wall time without
+# an offset. Attach the zone so values inserted into timestamptz are correct
+# in both CET (UTC+1) and CEST (UTC+2).
 
+LJUBLJANA = ZoneInfo("Europe/Ljubljana")
 
 #============================================================
 # MEASUREMENT DATA MODEL
@@ -96,8 +101,8 @@ class ParsedMeasurementModel:
         
 
         # Convert time string to datetime objects
-        time_from = datetime.strptime(time_from_text, "%Y-%m-%d %H:%M") if time_from_text else None
-        time_to = datetime.strptime(time_to_text, "%Y-%m-%d %H:%M") if time_to_text else None
+        time_from = datetime.strptime(time_from_text, "%Y-%m-%d %H:%M").replace(tzinfo=LJUBLJANA) if time_from_text else None
+        time_to = datetime.strptime(time_to_text, "%Y-%m-%d %H:%M").replace(tzinfo=LJUBLJANA) if time_to_text else None
 
         return cls(            
             station_id=station_id,

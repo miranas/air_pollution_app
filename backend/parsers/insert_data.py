@@ -126,8 +126,17 @@ def insert_measurements_for_station(
         parsed_measurements: ParsedMeasurementModel with pollutant values.
         pollutants: Optional preloaded pollutant rows. Pass this from batch
             callers to avoid re-querying the pollutants table for every tuple.
+
+    Raises:
+        ValueError: If ``time_to`` is missing or naive. The column is
+            ``timestamptz``; a naive value would be interpreted in the
+            session time zone (UTC in the container) and stored 1–2 hours off.
     """
     measurement_time = getattr(parsed_measurements, "time_to", None)
+    if measurement_time is None or measurement_time.tzinfo is None:
+        raise ValueError(
+            "measured_at must be timezone-aware; refusing naive timestamp"
+        )
 
     if pollutants is None:
         pollutants = db.query(DbModelPollutant).all()

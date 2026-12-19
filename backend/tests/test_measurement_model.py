@@ -4,12 +4,15 @@ Tests for ParsedMeasurementModel.from_xml_element / validation.
 Covers the ARSO value quirks: values below the detection limit ("<2"),
 missing values, and invalid timestamps.
 """
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from backend.parsers.models.measurement_model import ParsedMeasurementModel
+
+LJUBLJANA = ZoneInfo("Europe/Ljubljana")
 
 
 def parse(xml):
@@ -37,8 +40,8 @@ def test_parses_all_pollutants():
 
     assert measurement.station_id == "E403"
     assert measurement.station_name == "Ljubljana Bežigrad"
-    assert measurement.time_from == datetime(2026, 1, 1, 10, 0)
-    assert measurement.time_to == datetime(2026, 1, 1, 11, 0)
+    assert measurement.time_from == datetime(2026, 1, 1, 10, 0, tzinfo=LJUBLJANA)
+    assert measurement.time_to == datetime(2026, 1, 1, 11, 0, tzinfo=LJUBLJANA)
     assert measurement.co == 0.4
     assert measurement.o3 == 55
     assert measurement.no2 == 12
@@ -136,3 +139,61 @@ def test_missing_station_id_raises():
             </postaja>
             """
         )
+
+
+def test_parsed_times_carry_slovenian_zone_in_winter_and_summer():
+    winter = parse(
+        """
+        <postaja sifra="E403">
+            <merilno_mesto>Ljubljana Bežigrad</merilno_mesto>
+            <datum_od>2026-01-01 10:00</datum_od>
+            <datum_do>2026-01-01 11:00</datum_do>
+        </postaja>
+        """
+    )
+    summer = parse(
+        """
+        <postaja sifra="E403">
+            <merilno_mesto>Ljubljana Bežigrad</merilno_mesto>
+            <datum_od>2026-07-01 10:00</datum_od>
+            <datum_do>2026-07-01 11:00</datum_do>
+        </postaja>
+        """
+    )
+
+    assert winter.time_to.utcoffset().total_seconds() == 3600  # CET
+    assert winter.time_to.astimezone(timezone.utc) == datetime(
+        2026, 1, 1, 10, 0, tzinfo=timezone.utc
+    )
+    assert summer.time_to.utcoffset().total_seconds() == 7200  # CEST
+    assert summer.time_to.astimezone(timezone.utc) == datetime(
+        2026, 7, 1, 9, 0, tzinfo=timezone.utc
+    )
+
+
+def test_parsed_times_on_dst_transition_days_use_correct_offset():
+    spring_forward = parse(
+        """
+        <postaja sifra="E403">
+            <merilno_mesto>Ljubljana Bežigrad</merilno_mesto>
+            <datum_od>2026-03-29 01:00</datum_od>
+            <datum_do>2026-03-29 03:00</datum_do>
+        </postaja>
+        """
+    )
+    fall_back = parse(
+        """
+        <postaja sifra="E403">
+            <merilno_mesto>Ljubljana Bežigrad</merilno_mesto>
+            <datum_od>2026-10-25 01:00</datum_od>
+            <datum_do>2026-10-25 03:00</datum_do>
+        </postaja>
+        """
+    )
+
+    # 29. 3. 2026: 01:00 is CET (+1), 03:00 is CEST (+2).
+    assert spring_forward.time_from.utcoffset().total_seconds() == 3600
+    assert spring_forward.time_to.utcoffset().total_seconds() == 7200
+    # 25. 10. 2026: 01:00 is CEST (+2), 03:00 is CET (+1).
+    assert fall_back.time_from.utcoffset().total_seconds() == 7200
+    assert fall_back.time_to.utcoffset().total_seconds() == 3600

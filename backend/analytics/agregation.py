@@ -18,9 +18,15 @@ Why downsample?
 """
 ##########################################################################
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 from backend.analytics.utils import _to_float
+
+# Buckets are aligned to Slovenian local wall time so that daily points (and
+# chart day boundaries) fall on local midnight, including DST transition days.
+LJUBLJANA = ZoneInfo("Europe/Ljubljana")
+SECONDS_PER_DAY = 24 * 3600
 
 # Max data points per station, by period.
 #
@@ -65,6 +71,51 @@ def _bucket_seconds_for_period(period: str) -> int:
     if period == 'month':
         return 6 * 3600  # 6-hour bins
     return 24 * 3600  # daily for year
+
+
+def _bucket_bounds(
+    dt: datetime,
+    bucket_seconds: int,
+) -> tuple[datetime, datetime]:
+    """Return the UTC ``(start, end)`` of the local-time bucket containing ``dt``.
+
+    Sub-daily buckets are aligned to Ljubljana local time (midnight + k *
+    ``bucket_seconds``). A daily bucket is one local calendar day, so it lasts
+    23 h on the spring-forward transition and 25 h on the fall-back transition.
+
+    Naive ``dt`` values are treated as Ljubljana local wall time (the format
+    the parser produced before ``timestamptz``); aware values are converted.
+
+    Args:
+        dt: Measurement timestamp.
+        bucket_seconds: Bucket size from :func:`_bucket_seconds_for_period`.
+
+    Returns:
+        ``(start_utc, end_utc)``, both timezone-aware in UTC.
+    """
+    local = (
+        dt.replace(tzinfo=LJUBLJANA)
+        if dt.tzinfo is None
+        else dt.astimezone(LJUBLJANA)
+    )
+    local_midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    if bucket_seconds >= SECONDS_PER_DAY:
+        next_day = local.date() + timedelta(days=1)
+        end_local = datetime(
+            next_day.year, next_day.month, next_day.day, tzinfo=LJUBLJANA
+        )
+        start_local = local_midnight
+    else:
+        seconds_into_day = local.hour * 3600 + local.minute * 60 + local.second
+        offset = (seconds_into_day // bucket_seconds) * bucket_seconds
+        start_local = local_midnight + timedelta(seconds=offset)
+        end_local = start_local + timedelta(seconds=bucket_seconds)
+
+    return (
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+    )
 
 
 def _downsample_measurements(
@@ -138,7 +189,7 @@ def _aggregate_measurements_by_period(
 
     # Sort ascending - so buckets are processed in deterministic order.
     ascending = sorted(measurements_list, key=lambda item: item.get('time_to', ''))
-    buckets: dict[int, dict[str, Any]] = {}
+    buckets: dict[datetime, dict[str, Any]] = {}
 
     for row in ascending:
         iso_time = row.get('time_to')
@@ -149,18 +200,18 @@ def _aggregate_measurements_by_period(
         except Exception:
             continue
 
-        # Round DOWN to bucket boundary.
-        # Example (1h bucket): 10:15 and 10:45 both become 10:00.
-        epoch = int(dt.timestamp())
-        bucket_epoch = (epoch // bucket_seconds) * bucket_seconds
+        # Round DOWN to the Ljubljana-local bucket boundary and label the
+        # bucket with its end. Example (1h bucket): 10:15 and 10:45 local
+        # both become 11:00 local (11:00 CET -> 10:00 UTC in winter).
+        bucket_start, bucket_end = _bucket_bounds(dt, bucket_seconds)
 
         # Get-or-create bucket. Metadata stays, _sums/_counts are for averaging.
         bucket = buckets.setdefault(
-            bucket_epoch,
+            bucket_start,
             {
                 'station_id': row.get('station_id'),
                 'station_name': row.get('station_name'),
-                'time_to': datetime.fromtimestamp(bucket_epoch + bucket_seconds).isoformat(),
+                'time_to': bucket_end.isoformat(),
                 '_sums': {},
                 '_counts': {},
             },
@@ -178,8 +229,8 @@ def _aggregate_measurements_by_period(
 
     # Average sums/counts, drop internal fields.
     aggregated: list[dict[str, Any]] = []
-    for bucket_epoch in sorted(buckets.keys()):
-        bucket = buckets[bucket_epoch]
+    for bucket_key in sorted(buckets.keys()):
+        bucket = buckets[bucket_key]
         row: dict[str, Any] = {
             'station_id': bucket.get('station_id'),
             'station_name': bucket.get('station_name'),
