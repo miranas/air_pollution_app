@@ -1,7 +1,7 @@
 name: Build and Push Docker image to GHCR and Deploy to Hetzner
 on:
   push:
-    branches: [ main ]  # or your default branch
+    branches: [ main ]
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: 'true'
-      
+
       - name: Install dependencies
         run: uv sync --locked --all-extras
 
@@ -54,6 +54,10 @@ jobs:
           npm ci
           npm run build
 
+      # Copy the new build into a staging directory (out.new), not directly
+      # into the live directory (out). rm: true clears any leftover staging
+      # files from a failed previous deploy first. strip_components: 2 drops
+      # "frontend-next/out/" so files land directly in the target directory.
       - name: Deploy frontend to Hetzner
         uses: appleboy/scp-action@master
         with:
@@ -61,17 +65,24 @@ jobs:
           username: root
           key: ${{ secrets.HETZNER_SSH_KEY }}
           source: "frontend-next/out/*"
-          target: "/opt/air_pollution_app/frontend-next/out"
-          strip_components: 0
+          target: "/opt/air_pollution_app/frontend-next/out.new"
+          strip_components: 2
+          rm: true
 
-  
   deploy_hetzner:
+    # Runs after build-and-push: the new backend image is in GHCR and the new
+    # frontend build is staged in ../frontend-next/out.new on the server.
     needs: build-and-push
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
+      # Copy compose, nginx, security header and Prometheus configuration.
+      # strip_components: 0 keeps the repo-relative layout because the compose
+      # file uses relative bind mounts (./nginx.conf, ./security_headers.conf,
+      # ../prometheus.yml).
+      # rm: false leaves files on the server that are not listed in source.
       - name: Copy config files to Hetzner
         uses: appleboy/scp-action@master
         env:
@@ -80,11 +91,10 @@ jobs:
           host: ${{ secrets.HETZNER_HOST }}
           username: root
           key: ${{ secrets.HETZNER_SSH_KEY }}
-          source: "docker/docker-compose.yml,docker/nginx.conf,prometheus.yml"
+          source: "docker/docker-compose.yml,docker/nginx.conf,docker/security_headers.conf,prometheus.yml"
           target: "/opt/air_pollution_app"
           strip_components: 0
           rm: false
-
 
       - name: Deploy to Hetzner via SSH
         uses: appleboy/ssh-action@master
@@ -93,30 +103,66 @@ jobs:
           username: root
           key: ${{ secrets.HETZNER_SSH_KEY }}
           script: |
+            # Fail fast: any failed command aborts the deploy instead of
+            # leaving the server in a half-updated state.
             set -euo pipefail
             cd /opt/air_pollution_app
+
+            # Commit SHA of this deploy, available to the rest of the script
+            # for traceability (not currently passed into containers).
             export APP_COMMIT_SHA=${{ github.sha }}
 
+            # Log in to GHCR so `docker compose pull` can fetch the image that
+            # the build-and-push job just pushed.
             echo ${{ secrets.HETZNER_GHCR_TOKEN }} | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-            # Uporabi -f docker/docker-compose.yml povsod
+            # Pull the new backend image. The previous :latest image becomes
+            # dangling and is removed by `docker image prune -f` at the end.
             docker compose --env-file .env -f docker/docker-compose.yml pull backend
+
+            # Atomically swap the staged frontend build into place.
+            # The running nginx container keeps the old directory mounted until
+            # it is recreated below, so there is no moment with an empty site.
+            # The staged build is validated first so a missing/failed upload
+            # cannot move the live directory away.
+            FRONTEND_DIR=/opt/air_pollution_app/frontend-next
+            if [ ! -f "${FRONTEND_DIR}/out.new/index.html" ]; then
+              echo "ERROR: staged frontend build ${FRONTEND_DIR}/out.new/index.html is missing"
+              exit 1
+            fi
+            rm -rf "${FRONTEND_DIR}/out.old"
+            if [ -d "${FRONTEND_DIR}/out" ]; then
+              mv "${FRONTEND_DIR}/out" "${FRONTEND_DIR}/out.old"
+            fi
+            mv "${FRONTEND_DIR}/out.new" "${FRONTEND_DIR}/out"
+
+            # Recreate backend, redis and nginx so they pick up the new image,
+            # config and frontend files. Redis has no volume, so recreating it
+            # also clears its in-memory cache (rebuilt lazily). --remove-orphans
+            # removes containers whose service definition no longer exists.
             docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate --remove-orphans backend redis nginx
+
             # Monitoring services are recreated only when their own config changes.
             docker compose --env-file .env -f docker/docker-compose.yml up -d prometheus grafana portainer
 
+            # Show what is actually running to simplify troubleshooting.
             echo "--- compose ps ---"
             docker compose --env-file .env -f docker/docker-compose.yml ps
+
+            # List listening sockets for the web-facing ports (diagnostics).
             echo "--- listening ports ---"
             ss -tulpen | grep -E ':80|:8000|:5000|:8501' || true
 
             # Fail the deploy if a monitoring service is exposed beyond localhost.
+            # Portainer, Grafana and Prometheus must only listen on 127.0.0.1.
             if ss -tln | grep -E ':(3000|9090|9443)[[:space:]]' | grep -vq '127\.0\.0\.1'; then
               echo "ERROR: monitoring port exposed on a public interface"
               ss -tln | grep -E ':(3000|9090|9443)[[:space:]]' || true
               exit 1
             fi
 
+            # Wait for the backend health endpoint through nginx (up to 15
+            # attempts, ~45 s). On failure, dump recent logs and abort.
             echo "--- local health checks (with retry) ---"
             status_ok=0
             for i in $(seq 1 15); do
@@ -127,6 +173,7 @@ jobs:
             done
             [ "${status_ok}" = "1" ] || (echo "ERROR: /api/status did not become ready" && docker compose --env-file .env -f docker/docker-compose.yml logs --tail=120 nginx backend && exit 1)
 
+            # Wait for the frontend root page to be served by nginx.
             root_ok=0
             for i in $(seq 1 10); do
               code=$(curl -sS -o /tmp/root_page.html -w "%{http_code}" --max-time 5 http://127.0.0.1/ || true)
@@ -136,11 +183,14 @@ jobs:
             done
             [ "${root_ok}" = "1" ] || (echo "ERROR: frontend did not become ready" && docker compose --env-file .env -f docker/docker-compose.yml logs --tail=120 nginx backend && exit 1)
 
+            # Print small response samples for the CI log.
             echo "API status sample:"
             head -n 5 /tmp/api_status.json || true
             echo "Root page sample:"
             head -n 5 /tmp/root_page.html || true
 
+            # Wait for /api/latest (up to 5 attempts, 5 s apart). This endpoint
+            # may still be warming up after the backend starts.
             echo "--- api/latest check (with retry) ---"
             latest_ok=0
             for i in 1 2 3 4 5; do
@@ -155,10 +205,13 @@ jobs:
             echo "api/latest sample:"
             head -n 5 /tmp/api_latest.json || true
 
+            # Verify the responses are real backend JSON, not an nginx error page.
             grep -qi "project" /tmp/api_status.json || (echo "ERROR: /api/status did not return backend JSON" && docker compose --env-file .env -f docker/docker-compose.yml logs --tail=120 nginx backend && exit 1)
             [ "${latest_ok}" = "1" ] || (echo "ERROR: /api/latest did not become ready (HTTP 200)" && docker compose --env-file .env -f docker/docker-compose.yml logs --tail=180 backend && exit 1)
 
-            docker image prune -f
-      
-      
+            # Deploy is verified: remove the previous frontend build.
+            # If anything above failed, out.old stays for a manual rollback.
+            rm -rf "${FRONTEND_DIR}/out.old"
 
+            # Remove dangling images left behind by the new pull to free disk.
+            docker image prune -f
