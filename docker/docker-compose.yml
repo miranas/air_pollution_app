@@ -80,7 +80,8 @@ services:
       - portainer_data:/data
 
   ollama:
-    image: ollama/ollama:latest
+    # Pinned by digest (ollama 0.40.17) so a recreate cannot silently pull a new version.
+    image: ollama/ollama@sha256:ccc42bcd3d5fcf7ab0d532b300382154e1a4da56fc666bdb313b78ebdd912754
     container_name: airquality_ollama
     volumes:
       - ollama_data:/root/.ollama
@@ -95,8 +96,16 @@ volumes:
   prometheus_data:
   grafana_data:
   portainer_data:
+  # Explicit names keep the existing data volumes. Without them Compose would
+  # derive the project name from the compose directory and mount empty volumes
+  # on the next recreate (the postgres and ollama containers were created
+  # under an older Compose project name).
   ollama_data:
+    name: air_pollution_app_ollama_data
+    external: true
   postgres_data:
+    name: air_pollution_app_postgres_data
+    external: true
 
 networks:
   default:
